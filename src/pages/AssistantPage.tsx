@@ -755,7 +755,7 @@ export function AssistantPage() {
                 <Sparkles size={12} />
                 {apiStatus.configured
                   ? `Connected · ${apiStatus.provider === 'gemini' ? 'Gemini' : 'DeepSeek'}`
-                  : 'Key needed in Secrets'}
+                  : 'Server key needed'}
               </Badge>
             )}
           </div>
@@ -818,9 +818,14 @@ export function AssistantPage() {
                   Server API key not configured yet
                 </p>
                 <p className="mt-1 text-amber-100/85">
-                  Add <span className="font-semibold">GEMINI_API_KEY</span> in{' '}
-                  <span className="font-semibold">Settings &gt; Secrets</span> to enable live AI
-                  responses. Your key stays strictly on the server and is never exposed in the
+                  Add <span className="font-semibold">GEMINI_API_KEY</span> (or{' '}
+                  <span className="font-semibold">DEEPSEEK_API_KEY</span>) in your hosting
+                  provider&apos;s environment variables (e.g.,{' '}
+                  <span className="font-semibold">
+                    Vercel &gt; Project Settings &gt; Environment Variables
+                  </span>
+                  , or <span className="font-semibold">AI Studio &gt; Settings &gt; Secrets</span>),
+                  then redeploy. Your key stays strictly on the server and is never exposed in the
                   browser.
                 </p>
               </div>
