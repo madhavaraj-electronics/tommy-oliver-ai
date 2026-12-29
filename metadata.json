@@ -1,0 +1,8 @@
+{
+  "name": "Tommy Oliver",
+  "description": "Personal life and project workspace with projects, tasks, smart planner, calendar, routines, goals, notes, analytics, and an AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
