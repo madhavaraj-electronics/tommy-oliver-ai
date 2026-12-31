@@ -73,6 +73,13 @@ export interface HandlerRequest {
 export interface HandlerResponse {
   status: (code: number) => HandlerResponse;
   json: (data: unknown) => unknown;
+  setHeader?: (name: string, value: string) => unknown;
+}
+
+function applyApiSecurityHeaders(res: HandlerResponse): void {
+  res.setHeader?.('X-Content-Type-Options', 'nosniff');
+  res.setHeader?.('Cache-Control', 'no-store');
+  res.setHeader?.('Referrer-Policy', 'strict-origin-when-cross-origin');
 }
 
 function getHeader(
@@ -357,24 +364,58 @@ function sanitizeProposedActions(raw: unknown): SanitizedAction[] {
   return actions;
 }
 
-async function verifyBearerTokenIfPresent(authHeader: string | undefined): Promise<{
+function normalizeHttpsSupabaseUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    // Block loopback and link-local/private metadata addresses on server-side verification fetch.
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '169.254.169.254' ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return null;
+    }
+    if (parsed.protocol === 'http:') {
+      parsed.protocol = 'https:';
+    }
+    if (parsed.protocol !== 'https:') return null;
+    return parsed.toString().replace(/\/$/, '');
+  } catch {
+    return null;
+  }
+}
+
+async function verifyBearerTokenIfConfigured(authHeader: string | undefined): Promise<{
   ok: boolean;
   email: string | null;
 }> {
-  if (!authHeader) return { ok: true, email: null };
+  const rawSupabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL)?.trim();
+  const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY)?.trim();
+
+  // In preview environments without Supabase credentials configured, allow local preview testing.
+  if (!rawSupabaseUrl || !supabaseAnonKey) {
+    return { ok: true, email: null };
+  }
+
+  if (!authHeader) {
+    return { ok: false, email: null };
+  }
+
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   if (!match) return { ok: false, email: null };
   const token = match[1].trim();
   if (!token) return { ok: false, email: null };
 
-  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL)?.trim();
-  const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY)?.trim();
-  if (!supabaseUrl || !supabaseAnonKey) {
-    return { ok: true, email: null };
-  }
+  const supabaseUrl = normalizeHttpsSupabaseUrl(rawSupabaseUrl);
+  if (!supabaseUrl) return { ok: false, email: null };
 
   try {
-    const res = await fetch(`${supabaseUrl.replace(/\/$/, '')}/auth/v1/user`, {
+    const res = await fetch(`${supabaseUrl}/auth/v1/user`, {
       headers: {
         Authorization: `Bearer ${token}`,
         apikey: supabaseAnonKey,
@@ -556,6 +597,7 @@ function mapProviderError(provider: AIProvider, err: unknown): { status: number;
 }
 
 export function handleAssistantStatus(req: HandlerRequest, res: HandlerResponse): void {
+  applyApiSecurityHeaders(res);
   if (req.method && req.method !== 'GET') {
     res.status(405).json({ error: 'Method not allowed.' });
     return;
@@ -575,6 +617,7 @@ export async function handleAssistantChat(
   req: HandlerRequest,
   res: HandlerResponse
 ): Promise<void> {
+  applyApiSecurityHeaders(res);
   if (req.method && req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed.' });
     return;
@@ -586,7 +629,7 @@ export async function handleAssistantChat(
     return;
   }
 
-  const authCheck = await verifyBearerTokenIfPresent(getHeader(req.headers, 'authorization'));
+  const authCheck = await verifyBearerTokenIfConfigured(getHeader(req.headers, 'authorization'));
   if (!authCheck.ok) {
     res.status(401).json({ error: 'Your session could not be verified. Please sign in again.' });
     return;

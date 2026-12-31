@@ -10,6 +10,42 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  if (IS_PROD) {
+    app.set('trust proxy', 1);
+  }
+
+  app.use((req: Request, res: Response, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+
+    if (IS_PROD) {
+      res.setHeader(
+        'Strict-Transport-Security',
+        'max-age=31536000; includeSubDomains; preload'
+      );
+      res.setHeader('X-Frame-Options', 'DENY');
+
+      const rawProto = req.headers['x-forwarded-proto'];
+      const proto = (Array.isArray(rawProto) ? rawProto[0] : rawProto)
+        ?.split(',')[0]
+        ?.trim()
+        .toLowerCase();
+      const rawHost = (req.headers.host || '').trim();
+      const host = rawHost.split(':')[0].toLowerCase();
+      const isValidHost = /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost);
+      const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+      if (proto === 'http' && isValidHost && !isLocal) {
+        res.redirect(301, `https://${rawHost}${req.originalUrl}`);
+        return;
+      }
+    }
+
+    next();
+  });
+
   app.use(express.json({ limit: '512kb' }));
 
   app.get('/api/assistant/status', (req: Request, res: Response) => {

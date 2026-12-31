@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { User } from '@supabase/supabase-js';
+import { getSafeAppOrigin } from '@/lib/security';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 
 const DISPLAY_NAME_KEY = 'workspace_display_name';
@@ -166,6 +167,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         email: cleanEmail,
         password,
         options: {
+          emailRedirectTo: getSafeAppOrigin() || undefined,
           data: {
             display_name: cleanName,
           },

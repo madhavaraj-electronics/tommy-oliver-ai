@@ -718,16 +718,6 @@ export function AssistantPage() {
               <PanelLeft size={14} />
               History
             </button>
-            {!desktopHistoryOpen && (
-              <button
-                type="button"
-                onClick={() => toggleDesktopHistory(true)}
-                className="hidden items-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-xs font-medium text-ink-muted transition-colors hover:border-accent/30 hover:text-ink lg:flex"
-              >
-                <PanelLeftOpen size={14} />
-                Conversations
-              </button>
-            )}
             {apiStatus.checked && (
               <Badge tone={apiStatus.configured ? 'accent' : 'amber'}>
                 <Sparkles size={12} />
@@ -740,13 +730,63 @@ export function AssistantPage() {
         }
       />
 
-      <div className="relative flex min-h-0 flex-1 gap-4">
-        {/* Desktop conversation sidebar */}
-        {desktopHistoryOpen && (
-          <Card className="hidden w-72 shrink-0 flex-col overflow-hidden lg:flex">
-            {renderThreadList()}
-          </Card>
-        )}
+      <div className="relative flex min-h-0 flex-1 gap-3 lg:gap-4">
+        {/* Desktop conversation sidebar (expanded or collapsed slim rail) */}
+        <Card
+          className={`hidden shrink-0 flex-col overflow-hidden transition-[width] duration-300 ease-in-out lg:flex ${
+            desktopHistoryOpen ? 'w-72' : 'w-12'
+          }`}
+        >
+          {desktopHistoryOpen ? (
+            renderThreadList()
+          ) : (
+            <div className="flex h-full flex-col items-center gap-2 py-3">
+              <button
+                type="button"
+                onClick={() => toggleDesktopHistory(true)}
+                aria-label="Expand conversations bar"
+                title="Expand conversations"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-ink-muted transition-colors hover:border-accent/35 hover:text-accent"
+              >
+                <PanelLeftOpen size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={handleNewChat}
+                aria-label="New chat"
+                title="New chat"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent/15 text-accent transition-colors hover:bg-accent/25"
+              >
+                <Plus size={15} />
+              </button>
+              <div className="my-1 h-px w-6 bg-white/[0.08]" />
+              <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1.5 overflow-y-auto px-1.5">
+                {sortedThreads.map((thread) => {
+                  const isSelected = activeThread?.id === thread.id;
+                  return (
+                    <button
+                      key={thread.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveThreadId(thread.id);
+                        setConfirmDeleteThreadId(null);
+                      }}
+                      aria-label={thread.title}
+                      title={thread.title}
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                        isSelected
+                          ? 'border-accent/35 bg-accent/15 text-accent'
+                          : 'border-transparent text-ink-faint hover:border-white/[0.08] hover:bg-white/[0.05] hover:text-ink'
+                      }`}
+                    >
+                      <MessageSquare size={14} />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </Card>
 
         {/* Mobile history drawer */}
         {historyOpen && (

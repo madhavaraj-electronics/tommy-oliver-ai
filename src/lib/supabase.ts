@@ -6,7 +6,10 @@ import {
   type User,
 } from '@supabase/supabase-js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+import { enforceHttpsUrl, isSecureOriginContext } from '@/lib/security';
+
+const rawSupabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+const supabaseUrl = enforceHttpsUrl(rawSupabaseUrl);
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ||
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) as string | undefined;
 
@@ -289,10 +292,14 @@ export const supabase: SupabaseClient =
   supabaseUrl && supabaseAnonKey
     ? createClient(supabaseUrl, supabaseAnonKey, {
         auth: {
+          flowType: 'pkce',
           persistSession: true,
           autoRefreshToken: true,
           detectSessionInUrl: true,
-          storage: typeof window !== 'undefined' ? window.localStorage : undefined,
+          storage:
+            typeof window !== 'undefined' && isSecureOriginContext()
+              ? window.localStorage
+              : undefined,
         },
       })
     : createMockSupabase();
