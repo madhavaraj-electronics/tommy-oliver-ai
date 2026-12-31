@@ -29,9 +29,7 @@ import {
   createThread,
   deriveThreadTitle,
   fetchAssistantStatus,
-  readChatThreads,
   sendAssistantMessage,
-  writeChatThreads,
 } from '@/lib/assistant';
 import { toISODate } from '@/lib/workspaceData';
 import type {
@@ -141,37 +139,25 @@ export function AssistantPage() {
     studyActivities,
     responsibilities,
     reminders,
+    chatThreads,
+    updateChatThreads,
+    preferences,
+    updatePreferences,
   } = useWorkspace();
 
   const chatOwnerId = userId || ownerId;
-
-  const [threads, setThreads] = useState<ChatThread[]>(() => {
-    const stored = readChatThreads(chatOwnerId);
-    if (stored.length > 0) {
-      return [...stored].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    }
-    return [];
-  });
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
-    const stored = readChatThreads(chatOwnerId);
-    if (stored.length > 0) {
-      return [...stored].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0].id;
-    }
-    return null;
-  });
+  const threads = chatThreads;
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
 
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [desktopHistoryOpen, setDesktopHistoryOpen] = useState<boolean>(
-    () => localStorage.getItem('assistant_history_open') !== 'false'
-  );
+  const desktopHistoryOpen = preferences.assistantHistoryOpen;
   const [confirmDeleteThreadId, setConfirmDeleteThreadId] = useState<string | null>(null);
 
   const toggleDesktopHistory = (next: boolean) => {
-    setDesktopHistoryOpen(next);
-    localStorage.setItem('assistant_history_open', String(next));
+    updatePreferences({ assistantHistoryOpen: next });
   };
   const [apiStatus, setApiStatus] = useState<{
     checked: boolean;
@@ -184,19 +170,6 @@ export function AssistantPage() {
   });
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const prevOwnerRef = useRef(chatOwnerId);
-
-  // Reload isolated thread history when signed-in user changes.
-  useEffect(() => {
-    if (prevOwnerRef.current === chatOwnerId) return;
-    prevOwnerRef.current = chatOwnerId;
-    const stored = [...readChatThreads(chatOwnerId)].sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt)
-    );
-    setThreads(stored);
-    setActiveThreadId(stored[0]?.id ?? null);
-    setConfirmDeleteThreadId(null);
-  }, [chatOwnerId]);
 
   // Check server-side AI configuration status.
   useEffect(() => {
@@ -231,6 +204,15 @@ export function AssistantPage() {
     [threads]
   );
 
+  // Select the most recent restored conversation automatically once loaded.
+  useEffect(() => {
+    if (!activeThreadId && sortedThreads.length > 0) {
+      setActiveThreadId(sortedThreads[0].id);
+    } else if (activeThreadId && !sortedThreads.some((t) => t.id === activeThreadId)) {
+      setActiveThreadId(sortedThreads[0]?.id ?? null);
+    }
+  }, [activeThreadId, sortedThreads]);
+
   const activeThread = useMemo(
     () => sortedThreads.find((t) => t.id === activeThreadId) ?? null,
     [sortedThreads, activeThreadId]
@@ -244,11 +226,7 @@ export function AssistantPage() {
   }, [messages.length, sending, activeThreadId]);
 
   const persistThreads = (updater: (prev: ChatThread[]) => ChatThread[]) => {
-    setThreads((prev) => {
-      const next = updater(prev);
-      writeChatThreads(chatOwnerId, next);
-      return next;
-    });
+    updateChatThreads(updater);
   };
 
   const handleNewChat = () => {

@@ -3,7 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -18,21 +18,18 @@ import {
   addDays,
   addMonths,
   findNextOpenSlot,
-  getWorkspaceOwnerId,
   nextDateForRecurrence,
-  readStoredList,
-  seedGoals,
-  seedHabits,
-  seedReminders,
-  seedResponsibilities,
-  seedRoutines,
-  seedStudyActivities,
-  seedTasks,
-  seedTimeBlocks,
   toISODate,
-  writeStoredList,
 } from '@/lib/workspaceData';
+import {
+  DEFAULT_USER_PREFERENCES,
+  loadUserWorkspaceState,
+  saveUserWorkspaceState,
+  type UserPreferences,
+  type UserWorkspaceSnapshot,
+} from '@/lib/workspacePersistence';
 import type {
+  ChatThread,
   Goal,
   GoalInput,
   Habit,
@@ -49,10 +46,10 @@ import type {
   TimeBlockInput,
 } from '@/types';
 
-const DAILY_LIMIT_KEY = 'workspace_daily_limit_hours';
-
 interface WorkspaceContextValue {
   ownerId: string;
+  workspaceLoading: boolean;
+  workspaceSyncError: string | null;
   // Tasks
   tasks: Task[];
   createTask: (input: TaskInput) => Task;
@@ -101,6 +98,12 @@ interface WorkspaceContextValue {
   updateGoal: (id: string, input: Partial<GoalInput>) => void;
   toggleGoalMilestone: (goalId: string, milestoneId: string) => void;
   deleteGoal: (id: string) => void;
+  // AI Assistant chat history (persisted per user in DB)
+  chatThreads: ChatThread[];
+  updateChatThreads: (updater: (prev: ChatThread[]) => ChatThread[]) => void;
+  // User preferences (persisted per user in DB)
+  preferences: UserPreferences;
+  updatePreferences: (patch: Partial<UserPreferences>) => void;
   // Notes & Knowledge
   notes: Note[];
   notesLoading: boolean;
@@ -114,86 +117,65 @@ interface WorkspaceContextValue {
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
-  const { userId } = useAuth();
-  const ownerId = useMemo(() => getWorkspaceOwnerId(), []);
-  const key = useCallback((name: string) => `workspace_${name}_${ownerId}`, [ownerId]);
+  const { userId, email } = useAuth();
+  const ownerId = userId ?? '';
 
-  const [tasks, setTasks] = useState<Task[]>(() => {
-    const list = readStoredList(key('tasks'), () => seedTasks(ownerId));
-    const flag = 'workspace_prebuilt_tasks_cleared_v1';
-    if (!localStorage.getItem(flag)) {
-      const prebuilt = new Set(['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9']);
-      const cleaned = list.filter((t) => !prebuilt.has(t.id));
-      writeStoredList(key('tasks'), cleaned);
-      localStorage.setItem(flag, '1');
-      return cleaned;
-    }
-    return list;
-  });
-  const [timeBlocks, setTimeBlocks] = useState<TimeBlock[]>(() => {
-    const list = readStoredList(key('time_blocks'), () => seedTimeBlocks(ownerId));
-    const flag = 'workspace_prebuilt_blocks_cleared_v1';
-    if (!localStorage.getItem(flag)) {
-      const prebuilt = new Set(['tb1', 'tb2', 'tb3', 'tb4', 'tb5', 'tb6', 'tb7']);
-      const cleaned = list.filter((b) => !prebuilt.has(b.id));
-      writeStoredList(key('time_blocks'), cleaned);
-      localStorage.setItem(flag, '1');
-      return cleaned;
-    }
-    return list;
-  });
-  const [dailyLimitHours, setDailyLimitHoursState] = useState<number>(() => {
-    const raw = Number(localStorage.getItem(DAILY_LIMIT_KEY));
-    return Number.isFinite(raw) && raw >= 4 && raw <= 12 ? raw : 8;
-  });
-  const stripPrebuiltOnce = <T extends { id: string }>(
-    name: string,
-    seedFactory: () => T[],
-    prebuiltIds: string[]
-  ): T[] => {
-    const list = readStoredList(key(name), seedFactory);
-    const flag = `workspace_prebuilt_${name}_cleared_v1`;
-    if (!localStorage.getItem(flag)) {
-      const prebuilt = new Set(prebuiltIds);
-      const cleaned = list.filter((item) => !prebuilt.has(item.id));
-      writeStoredList(key(name), cleaned);
-      localStorage.setItem(flag, '1');
-      return cleaned;
-    }
-    return list;
-  };
+  const [workspaceLoading, setWorkspaceLoading] = useState<boolean>(true);
+  const [workspaceSyncError, setWorkspaceSyncError] = useState<string | null>(null);
 
-  const [routines, setRoutines] = useState<Routine[]>(() =>
-    stripPrebuiltOnce('routines', () => seedRoutines(ownerId), ['rt1', 'rt2', 'rt3'])
-  );
-  const [studyActivities, setStudyActivities] = useState<StudyActivity[]>(() =>
-    stripPrebuiltOnce('study', () => seedStudyActivities(ownerId), ['sa1', 'sa2', 'sa3'])
-  );
-  const [responsibilities, setResponsibilities] = useState<Responsibility[]>(() =>
-    stripPrebuiltOnce('responsibilities', () => seedResponsibilities(ownerId), [
-      'resp1',
-      'resp2',
-      'resp3',
-      'resp4',
-    ])
-  );
-  const [reminders, setReminders] = useState<Reminder[]>(() =>
-    stripPrebuiltOnce('reminders', () => seedReminders(ownerId), ['rm1', 'rm2', 'rm3'])
-  );
-  const [habits, setHabits] = useState<Habit[]>(() =>
-    stripPrebuiltOnce('habits', () => seedHabits(ownerId), ['h1', 'h2', 'h3', 'h4'])
-  );
-  const [goals, setGoals] = useState<Goal[]>(() =>
-    stripPrebuiltOnce('goals', () => seedGoals(ownerId), ['g1', 'g2', 'g3'])
-  );
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [timeBlocks, setTimeBlocks] = useState<TimeBlock[]>([]);
+  const [dailyLimitHours, setDailyLimitHoursState] = useState<number>(8);
+  const [routines, setRoutines] = useState<Routine[]>([]);
+  const [studyActivities, setStudyActivities] = useState<StudyActivity[]>([]);
+  const [responsibilities, setResponsibilities] = useState<Responsibility[]>([]);
+  const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [habits, setHabits] = useState<Habit[]>([]);
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_USER_PREFERENCES);
+
   const [notes, setNotes] = useState<Note[]>([]);
   const [notesLoading, setNotesLoading] = useState<boolean>(true);
   const [notesError, setNotesError] = useState<string | null>(null);
 
+  // Guard so initial empty state never overwrites saved DB data before restoration completes.
+  const hydratedRef = useRef<boolean>(false);
+  const saveTimerRef = useRef<number | null>(null);
+
+  // Restore full workspace state + notes from DB whenever the authenticated user changes.
   useEffect(() => {
+    if (!ownerId) {
+      hydratedRef.current = false;
+      setWorkspaceLoading(false);
+      return;
+    }
+
     let active = true;
+    hydratedRef.current = false;
+    setWorkspaceLoading(true);
+    setWorkspaceSyncError(null);
     setNotesLoading(true);
     setNotesError(null);
+
+    loadUserWorkspaceState(ownerId, email).then(({ snapshot, syncError }) => {
+      if (!active) return;
+      setTasks(snapshot.tasks);
+      setTimeBlocks(snapshot.timeBlocks);
+      setDailyLimitHoursState(snapshot.dailyLimitHours);
+      setRoutines(snapshot.routines);
+      setStudyActivities(snapshot.studyActivities);
+      setResponsibilities(snapshot.responsibilities);
+      setReminders(snapshot.reminders);
+      setHabits(snapshot.habits);
+      setGoals(snapshot.goals);
+      setChatThreads(snapshot.chatThreads);
+      setPreferences(snapshot.preferences);
+      setWorkspaceSyncError(syncError);
+      hydratedRef.current = true;
+      setWorkspaceLoading(false);
+    });
+
     listNotes()
       .then((items) => {
         if (!active) return;
@@ -206,21 +188,65 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       .finally(() => {
         if (active) setNotesLoading(false);
       });
+
     return () => {
       active = false;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
     };
-  }, [userId]);
+  }, [ownerId, email]);
 
-  const persist = useCallback(
-    <T,>(name: string, setter: React.Dispatch<React.SetStateAction<T[]>>, updater: (prev: T[]) => T[]) => {
-      setter((prev) => {
-        const next = updater(prev);
-        writeStoredList(key(name), next);
-        return next;
+  // Persist every post-hydration state update to local cache immediately + Supabase (debounced).
+  useEffect(() => {
+    if (!ownerId || !hydratedRef.current) return;
+
+    const snapshot: UserWorkspaceSnapshot = {
+      tasks,
+      timeBlocks,
+      routines,
+      studyActivities,
+      responsibilities,
+      reminders,
+      habits,
+      goals,
+      chatThreads,
+      dailyLimitHours,
+      preferences,
+    };
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+
+    saveTimerRef.current = window.setTimeout(() => {
+      void saveUserWorkspaceState(ownerId, email, snapshot).then(({ error }) => {
+        setWorkspaceSyncError(error);
       });
-    },
-    [key]
-  );
+    }, 250);
+
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [
+    ownerId,
+    email,
+    tasks,
+    timeBlocks,
+    routines,
+    studyActivities,
+    responsibilities,
+    reminders,
+    habits,
+    goals,
+    chatThreads,
+    dailyLimitHours,
+    preferences,
+  ]);
 
   // Tasks
   const createTask = useCallback(
@@ -236,94 +262,78 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         createdAt: now,
         updatedAt: now,
       };
-      persist('tasks', setTasks, (prev) => [created, ...prev]);
+      setTasks((prev) => [created, ...prev]);
       return created;
     },
-    [ownerId, persist]
+    [ownerId]
   );
 
-  const updateTask = useCallback(
-    (id: string, input: Partial<TaskInput>) => {
-      persist('tasks', setTasks, (prev) =>
-        prev.map((task) => {
-          if (task.id !== id) return task;
-          const nextStatus = input.status ?? task.status;
-          return {
-            ...task,
-            ...input,
-            status: nextStatus,
-            done: nextStatus === 'done',
-            updatedAt: new Date().toISOString(),
-          };
-        })
+  const updateTask = useCallback((id: string, input: Partial<TaskInput>) => {
+    setTasks((prev) =>
+      prev.map((task) => {
+        if (task.id !== id) return task;
+        const nextStatus = input.status ?? task.status;
+        return {
+          ...task,
+          ...input,
+          status: nextStatus,
+          done: nextStatus === 'done',
+          updatedAt: new Date().toISOString(),
+        };
+      })
+    );
+  }, []);
+
+  const setTaskStatus = useCallback((id: string, status: TaskStatus) => {
+    setTasks((prev) => {
+      const target = prev.find((t) => t.id === id);
+      if (!target) return prev;
+      const now = new Date().toISOString();
+      const updated = prev.map((t) =>
+        t.id === id ? { ...t, status, done: status === 'done', updatedAt: now } : t
       );
-    },
-    [persist]
-  );
 
-  const setTaskStatus = useCallback(
-    (id: string, status: TaskStatus) => {
-      persist('tasks', setTasks, (prev) => {
-        const target = prev.find((t) => t.id === id);
-        if (!target) return prev;
-        const now = new Date().toISOString();
-        const updated = prev.map((t) =>
-          t.id === id ? { ...t, status, done: status === 'done', updatedAt: now } : t
-        );
+      // Spawn next occurrence automatically when completing a recurring task
+      if (status === 'done' && !target.done && target.recurrence !== 'none') {
+        const nextDue = nextDateForRecurrence(target.dueDate, target.recurrence);
+        const nextTask: Task = {
+          ...target,
+          id: crypto.randomUUID(),
+          status: 'todo',
+          done: false,
+          dueDate: nextDue,
+          subtasks: target.subtasks.map((s) => ({ ...s, id: crypto.randomUUID(), done: false })),
+          createdAt: now,
+          updatedAt: now,
+        };
+        return [nextTask, ...updated];
+      }
 
-        // Spawn next occurrence automatically when completing a recurring task
-        if (status === 'done' && !target.done && target.recurrence !== 'none') {
-          const nextDue = nextDateForRecurrence(target.dueDate, target.recurrence);
-          const nextTask: Task = {
-            ...target,
-            id: crypto.randomUUID(),
-            status: 'todo',
-            done: false,
-            dueDate: nextDue,
-            subtasks: target.subtasks.map((s) => ({ ...s, id: crypto.randomUUID(), done: false })),
-            createdAt: now,
-            updatedAt: now,
-          };
-          return [nextTask, ...updated];
-        }
+      return updated;
+    });
+  }, []);
 
-        return updated;
-      });
-    },
-    [persist]
-  );
+  const toggleSubtask = useCallback((taskId: string, subtaskId: string) => {
+    setTasks((prev) =>
+      prev.map((task) => {
+        if (task.id !== taskId) return task;
+        return {
+          ...task,
+          subtasks: task.subtasks.map((s) => (s.id === subtaskId ? { ...s, done: !s.done } : s)),
+          updatedAt: new Date().toISOString(),
+        };
+      })
+    );
+  }, []);
 
-  const toggleSubtask = useCallback(
-    (taskId: string, subtaskId: string) => {
-      persist('tasks', setTasks, (prev) =>
-        prev.map((task) => {
-          if (task.id !== taskId) return task;
-          return {
-            ...task,
-            subtasks: task.subtasks.map((s) => (s.id === subtaskId ? { ...s, done: !s.done } : s)),
-            updatedAt: new Date().toISOString(),
-          };
-        })
-      );
-    },
-    [persist]
-  );
-
-  const deleteTask = useCallback(
-    (id: string) => {
-      persist('tasks', setTasks, (prev) => prev.filter((t) => t.id !== id));
-      persist('time_blocks', setTimeBlocks, (prev) =>
-        prev.map((b) => (b.taskId === id ? { ...b, taskId: undefined } : b))
-      );
-    },
-    [persist]
-  );
+  const deleteTask = useCallback((id: string) => {
+    setTasks((prev) => prev.filter((t) => t.id !== id));
+    setTimeBlocks((prev) => prev.map((b) => (b.taskId === id ? { ...b, taskId: undefined } : b)));
+  }, []);
 
   // Planner / Time Blocks
   const setDailyLimitHours = useCallback((hours: number) => {
-    const clamped = Math.min(12, Math.max(4, hours));
-    localStorage.setItem(DAILY_LIMIT_KEY, String(clamped));
-    setDailyLimitHoursState(clamped);
+    setDailyLimitHoursState(Math.min(12, Math.max(4, Math.round(hours))));
   }, []);
 
   const createTimeBlock = useCallback(
@@ -335,27 +345,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         title: input.title.trim(),
         completed: input.completed ?? false,
       };
-      persist('time_blocks', setTimeBlocks, (prev) => [...prev, created]);
+      setTimeBlocks((prev) => [...prev, created]);
       return created;
     },
-    [ownerId, persist]
+    [ownerId]
   );
 
-  const updateTimeBlock = useCallback(
-    (id: string, input: Partial<TimeBlockInput>) => {
-      persist('time_blocks', setTimeBlocks, (prev) =>
-        prev.map((b) => (b.id === id ? { ...b, ...input } : b))
-      );
-    },
-    [persist]
-  );
+  const updateTimeBlock = useCallback((id: string, input: Partial<TimeBlockInput>) => {
+    setTimeBlocks((prev) => prev.map((b) => (b.id === id ? { ...b, ...input } : b)));
+  }, []);
 
-  const deleteTimeBlock = useCallback(
-    (id: string) => {
-      persist('time_blocks', setTimeBlocks, (prev) => prev.filter((b) => b.id !== id));
-    },
-    [persist]
-  );
+  const deleteTimeBlock = useCallback((id: string) => {
+    setTimeBlocks((prev) => prev.filter((b) => b.id !== id));
+  }, []);
 
   const scheduleTaskOnDate = useCallback(
     (task: Task, date: string): TimeBlock => {
@@ -374,221 +376,185 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [timeBlocks, createTimeBlock]
   );
 
-  const rescheduleBlockToDate = useCallback(
-    (blockId: string, newDate: string) => {
-      persist('time_blocks', setTimeBlocks, (prev) => {
-        const block = prev.find((b) => b.id === blockId);
-        if (!block) return prev;
-        const duration =
-          (Number(block.endTime.split(':')[0]) * 60 + Number(block.endTime.split(':')[1])) -
-          (Number(block.startTime.split(':')[0]) * 60 + Number(block.startTime.split(':')[1]));
-        const slot = findNextOpenSlot(
-          prev.filter((b) => b.id !== blockId),
-          newDate,
-          Math.max(30, duration)
-        );
-        return prev.map((b) =>
-          b.id === blockId
-            ? { ...b, date: newDate, startTime: slot.startTime, endTime: slot.endTime }
-            : b
-        );
-      });
-    },
-    [persist]
-  );
+  const rescheduleBlockToDate = useCallback((blockId: string, newDate: string) => {
+    setTimeBlocks((prev) => {
+      const block = prev.find((b) => b.id === blockId);
+      if (!block) return prev;
+      const duration =
+        Number(block.endTime.split(':')[0]) * 60 +
+        Number(block.endTime.split(':')[1]) -
+        (Number(block.startTime.split(':')[0]) * 60 + Number(block.startTime.split(':')[1]));
+      const slot = findNextOpenSlot(
+        prev.filter((b) => b.id !== blockId),
+        newDate,
+        Math.max(30, duration)
+      );
+      return prev.map((b) =>
+        b.id === blockId
+          ? { ...b, date: newDate, startTime: slot.startTime, endTime: slot.endTime }
+          : b
+      );
+    });
+  }, []);
 
   // Routines
   const saveRoutine = useCallback(
     (item: Omit<Routine, 'id' | 'userId'> & { id?: string }) => {
       if (item.id) {
-        persist('routines', setRoutines, (prev) =>
-          prev.map((r) => (r.id === item.id ? { ...r, ...item } : r))
-        );
+        setRoutines((prev) => prev.map((r) => (r.id === item.id ? { ...r, ...item } : r)));
       } else {
         const created: Routine = { ...item, id: crypto.randomUUID(), userId: ownerId };
-        persist('routines', setRoutines, (prev) => [created, ...prev]);
+        setRoutines((prev) => [created, ...prev]);
       }
     },
-    [ownerId, persist]
+    [ownerId]
   );
 
-  const toggleRoutineStep = useCallback(
-    (routineId: string, stepId: string) => {
-      persist('routines', setRoutines, (prev) =>
-        prev.map((r) => {
-          if (r.id !== routineId) return r;
-          const wasAllDone = r.steps.length > 0 && r.steps.every((s) => s.done);
-          const steps = r.steps.map((s) => (s.id === stepId ? { ...s, done: !s.done } : s));
-          const nowAllDone = steps.length > 0 && steps.every((s) => s.done);
-          return {
-            ...r,
-            steps,
-            completedDays: !wasAllDone && nowAllDone ? r.completedDays + 1 : r.completedDays,
-          };
-        })
-      );
-    },
-    [persist]
-  );
+  const toggleRoutineStep = useCallback((routineId: string, stepId: string) => {
+    setRoutines((prev) =>
+      prev.map((r) => {
+        if (r.id !== routineId) return r;
+        const wasAllDone = r.steps.length > 0 && r.steps.every((s) => s.done);
+        const steps = r.steps.map((s) => (s.id === stepId ? { ...s, done: !s.done } : s));
+        const nowAllDone = steps.length > 0 && steps.every((s) => s.done);
+        return {
+          ...r,
+          steps,
+          completedDays: !wasAllDone && nowAllDone ? r.completedDays + 1 : r.completedDays,
+        };
+      })
+    );
+  }, []);
 
-  const resetRoutine = useCallback(
-    (routineId: string) => {
-      persist('routines', setRoutines, (prev) =>
-        prev.map((r) =>
-          r.id === routineId ? { ...r, steps: r.steps.map((s) => ({ ...s, done: false })) } : r
-        )
-      );
-    },
-    [persist]
-  );
+  const resetRoutine = useCallback((routineId: string) => {
+    setRoutines((prev) =>
+      prev.map((r) =>
+        r.id === routineId ? { ...r, steps: r.steps.map((s) => ({ ...s, done: false })) } : r
+      )
+    );
+  }, []);
 
-  const deleteRoutine = useCallback(
-    (id: string) => persist('routines', setRoutines, (prev) => prev.filter((r) => r.id !== id)),
-    [persist]
-  );
+  const deleteRoutine = useCallback((id: string) => {
+    setRoutines((prev) => prev.filter((r) => r.id !== id));
+  }, []);
 
   // Study activities
   const saveStudyActivity = useCallback(
     (item: Omit<StudyActivity, 'id' | 'userId'> & { id?: string }) => {
       if (item.id) {
-        persist('study', setStudyActivities, (prev) =>
-          prev.map((s) => (s.id === item.id ? { ...s, ...item } : s))
-        );
+        setStudyActivities((prev) => prev.map((s) => (s.id === item.id ? { ...s, ...item } : s)));
       } else {
         const created: StudyActivity = { ...item, id: crypto.randomUUID(), userId: ownerId };
-        persist('study', setStudyActivities, (prev) => [created, ...prev]);
+        setStudyActivities((prev) => [created, ...prev]);
       }
     },
-    [ownerId, persist]
+    [ownerId]
   );
 
-  const logStudyMinutes = useCallback(
-    (id: string, minutes: number) => {
-      persist('study', setStudyActivities, (prev) =>
-        prev.map((s) => {
-          if (s.id !== id) return s;
-          const nextDone = Math.max(0, s.minutesDone + minutes);
-          const status =
-            nextDone >= s.minutesTarget ? 'completed' : nextDone > 0 ? 'in_progress' : 'planned';
-          return { ...s, minutesDone: nextDone, status };
-        })
-      );
-    },
-    [persist]
-  );
+  const logStudyMinutes = useCallback((id: string, minutes: number) => {
+    setStudyActivities((prev) =>
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        const nextDone = Math.max(0, s.minutesDone + minutes);
+        const status =
+          nextDone >= s.minutesTarget ? 'completed' : nextDone > 0 ? 'in_progress' : 'planned';
+        return { ...s, minutesDone: nextDone, status };
+      })
+    );
+  }, []);
 
-  const deleteStudyActivity = useCallback(
-    (id: string) => persist('study', setStudyActivities, (prev) => prev.filter((s) => s.id !== id)),
-    [persist]
-  );
+  const deleteStudyActivity = useCallback((id: string) => {
+    setStudyActivities((prev) => prev.filter((s) => s.id !== id));
+  }, []);
 
   // Responsibilities
   const saveResponsibility = useCallback(
     (item: Omit<Responsibility, 'id' | 'userId'> & { id?: string }) => {
       if (item.id) {
-        persist('responsibilities', setResponsibilities, (prev) =>
-          prev.map((r) => (r.id === item.id ? { ...r, ...item } : r))
-        );
+        setResponsibilities((prev) => prev.map((r) => (r.id === item.id ? { ...r, ...item } : r)));
       } else {
         const created: Responsibility = { ...item, id: crypto.randomUUID(), userId: ownerId };
-        persist('responsibilities', setResponsibilities, (prev) => [created, ...prev]);
+        setResponsibilities((prev) => [created, ...prev]);
       }
     },
-    [ownerId, persist]
+    [ownerId]
   );
 
-  const toggleResponsibility = useCallback(
-    (id: string) => {
-      persist('responsibilities', setResponsibilities, (prev) =>
-        prev.map((r) => {
-          if (r.id !== id) return r;
-          if (!r.done && r.frequency !== 'once') {
-            const base = r.nextDue || toISODate(new Date());
-            const nextDue =
-              r.frequency === 'daily'
-                ? addDays(base, 1)
-                : r.frequency === 'weekly'
-                ? addDays(base, 7)
-                : addMonths(base, 1);
-            return { ...r, nextDue, done: false };
-          }
-          return { ...r, done: !r.done };
-        })
-      );
-    },
-    [persist]
-  );
+  const toggleResponsibility = useCallback((id: string) => {
+    setResponsibilities((prev) =>
+      prev.map((r) => {
+        if (r.id !== id) return r;
+        if (!r.done && r.frequency !== 'once') {
+          const base = r.nextDue || toISODate(new Date());
+          const nextDue =
+            r.frequency === 'daily'
+              ? addDays(base, 1)
+              : r.frequency === 'weekly'
+              ? addDays(base, 7)
+              : addMonths(base, 1);
+          return { ...r, nextDue, done: false };
+        }
+        return { ...r, done: !r.done };
+      })
+    );
+  }, []);
 
-  const deleteResponsibility = useCallback(
-    (id: string) =>
-      persist('responsibilities', setResponsibilities, (prev) => prev.filter((r) => r.id !== id)),
-    [persist]
-  );
+  const deleteResponsibility = useCallback((id: string) => {
+    setResponsibilities((prev) => prev.filter((r) => r.id !== id));
+  }, []);
 
   // Reminders
   const saveReminder = useCallback(
     (item: Omit<Reminder, 'id' | 'userId'> & { id?: string }) => {
       if (item.id) {
-        persist('reminders', setReminders, (prev) =>
-          prev.map((r) => (r.id === item.id ? { ...r, ...item } : r))
-        );
+        setReminders((prev) => prev.map((r) => (r.id === item.id ? { ...r, ...item } : r)));
       } else {
         const created: Reminder = { ...item, id: crypto.randomUUID(), userId: ownerId };
-        persist('reminders', setReminders, (prev) => [created, ...prev]);
+        setReminders((prev) => [created, ...prev]);
       }
     },
-    [ownerId, persist]
+    [ownerId]
   );
 
-  const toggleReminder = useCallback(
-    (id: string) => {
-      persist('reminders', setReminders, (prev) =>
-        prev.map((r) => (r.id === id ? { ...r, completed: !r.completed } : r))
-      );
-    },
-    [persist]
-  );
+  const toggleReminder = useCallback((id: string) => {
+    setReminders((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, completed: !r.completed } : r))
+    );
+  }, []);
 
-  const deleteReminder = useCallback(
-    (id: string) => persist('reminders', setReminders, (prev) => prev.filter((r) => r.id !== id)),
-    [persist]
-  );
+  const deleteReminder = useCallback((id: string) => {
+    setReminders((prev) => prev.filter((r) => r.id !== id));
+  }, []);
 
   // Habits
   const saveHabit = useCallback(
     (item: Omit<Habit, 'id' | 'userId'> & { id?: string }) => {
       if (item.id) {
-        persist('habits', setHabits, (prev) =>
-          prev.map((h) => (h.id === item.id ? { ...h, ...item } : h))
-        );
+        setHabits((prev) => prev.map((h) => (h.id === item.id ? { ...h, ...item } : h)));
       } else {
         const created: Habit = { ...item, id: crypto.randomUUID(), userId: ownerId };
-        persist('habits', setHabits, (prev) => [created, ...prev]);
+        setHabits((prev) => [created, ...prev]);
       }
     },
-    [ownerId, persist]
+    [ownerId]
   );
 
-  const toggleHabitDay = useCallback(
-    (habitId: string, dayIndex: number) => {
-      persist('habits', setHabits, (prev) =>
-        prev.map((h) => {
-          if (h.id !== habitId) return h;
-          const week = [...h.week];
-          const wasDone = week[dayIndex];
-          week[dayIndex] = !wasDone;
-          const streak = wasDone ? Math.max(0, h.streak - 1) : h.streak + 1;
-          return { ...h, week, streak };
-        })
-      );
-    },
-    [persist]
-  );
+  const toggleHabitDay = useCallback((habitId: string, dayIndex: number) => {
+    setHabits((prev) =>
+      prev.map((h) => {
+        if (h.id !== habitId) return h;
+        const week = [...h.week];
+        const wasDone = week[dayIndex];
+        week[dayIndex] = !wasDone;
+        const streak = wasDone ? Math.max(0, h.streak - 1) : h.streak + 1;
+        return { ...h, week, streak };
+      })
+    );
+  }, []);
 
-  const deleteHabit = useCallback(
-    (id: string) => persist('habits', setHabits, (prev) => prev.filter((h) => h.id !== id)),
-    [persist]
-  );
+  const deleteHabit = useCallback((id: string) => {
+    setHabits((prev) => prev.filter((h) => h.id !== id));
+  }, []);
 
   // Goals
   const createGoal = useCallback(
@@ -623,82 +589,85 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         createdAt: now,
         updatedAt: now,
       };
-      persist('goals', setGoals, (prev) => [created, ...prev]);
+      setGoals((prev) => [created, ...prev]);
       return created;
     },
-    [ownerId, persist]
+    [ownerId]
   );
 
-  const updateGoal = useCallback(
-    (id: string, input: Partial<GoalInput>) => {
-      persist('goals', setGoals, (prev) =>
-        prev.map((g) => {
-          if (g.id !== id) return g;
-          const milestones = (input.milestones ?? g.milestones)
-            .map((m) => ({ ...m, label: m.label.trim() }))
-            .filter((m) => m.label.length > 0);
-          const requestedStatus = input.status ?? g.status;
-          const progress =
-            milestones.length > 0
-              ? Math.round((milestones.filter((m) => m.done).length / milestones.length) * 100)
-              : requestedStatus === 'achieved'
-              ? 100
-              : Math.min(100, Math.max(0, Math.round(input.progress ?? g.progress)));
-          const status =
-            milestones.length > 0 && progress === 100
-              ? 'achieved'
-              : requestedStatus === 'achieved' && progress < 100
-              ? 'active'
-              : requestedStatus;
-          return {
-            ...g,
-            ...input,
-            title: (input.title ?? g.title).trim(),
-            description: (input.description ?? g.description).trim(),
-            target: (input.target ?? g.target).trim(),
-            category: (input.category ?? g.category ?? 'Personal').trim() || 'Personal',
-            milestones,
-            progress,
-            status,
-            updatedAt: new Date().toISOString(),
-          };
-        })
-      );
-    },
-    [persist]
-  );
+  const updateGoal = useCallback((id: string, input: Partial<GoalInput>) => {
+    setGoals((prev) =>
+      prev.map((g) => {
+        if (g.id !== id) return g;
+        const milestones = (input.milestones ?? g.milestones)
+          .map((m) => ({ ...m, label: m.label.trim() }))
+          .filter((m) => m.label.length > 0);
+        const requestedStatus = input.status ?? g.status;
+        const progress =
+          milestones.length > 0
+            ? Math.round((milestones.filter((m) => m.done).length / milestones.length) * 100)
+            : requestedStatus === 'achieved'
+            ? 100
+            : Math.min(100, Math.max(0, Math.round(input.progress ?? g.progress)));
+        const status =
+          milestones.length > 0 && progress === 100
+            ? 'achieved'
+            : requestedStatus === 'achieved' && progress < 100
+            ? 'active'
+            : requestedStatus;
+        return {
+          ...g,
+          ...input,
+          title: (input.title ?? g.title).trim(),
+          description: (input.description ?? g.description).trim(),
+          target: (input.target ?? g.target).trim(),
+          category: (input.category ?? g.category ?? 'Personal').trim() || 'Personal',
+          milestones,
+          progress,
+          status,
+          updatedAt: new Date().toISOString(),
+        };
+      })
+    );
+  }, []);
 
-  const toggleGoalMilestone = useCallback(
-    (goalId: string, milestoneId: string) => {
-      persist('goals', setGoals, (prev) =>
-        prev.map((g) => {
-          if (g.id !== goalId) return g;
-          const milestones = g.milestones.map((m) =>
-            m.id === milestoneId ? { ...m, done: !m.done } : m
-          );
-          const progress =
-            milestones.length > 0
-              ? Math.round((milestones.filter((m) => m.done).length / milestones.length) * 100)
-              : g.progress;
-          const status =
-            progress === 100 ? 'achieved' : g.status === 'achieved' ? 'active' : g.status;
-          return {
-            ...g,
-            milestones,
-            progress,
-            status,
-            updatedAt: new Date().toISOString(),
-          };
-        })
-      );
-    },
-    [persist]
-  );
+  const toggleGoalMilestone = useCallback((goalId: string, milestoneId: string) => {
+    setGoals((prev) =>
+      prev.map((g) => {
+        if (g.id !== goalId) return g;
+        const milestones = g.milestones.map((m) =>
+          m.id === milestoneId ? { ...m, done: !m.done } : m
+        );
+        const progress =
+          milestones.length > 0
+            ? Math.round((milestones.filter((m) => m.done).length / milestones.length) * 100)
+            : g.progress;
+        const status =
+          progress === 100 ? 'achieved' : g.status === 'achieved' ? 'active' : g.status;
+        return {
+          ...g,
+          milestones,
+          progress,
+          status,
+          updatedAt: new Date().toISOString(),
+        };
+      })
+    );
+  }, []);
 
-  const deleteGoal = useCallback(
-    (id: string) => persist('goals', setGoals, (prev) => prev.filter((g) => g.id !== id)),
-    [persist]
-  );
+  const deleteGoal = useCallback((id: string) => {
+    setGoals((prev) => prev.filter((g) => g.id !== id));
+  }, []);
+
+  // AI chat threads
+  const updateChatThreads = useCallback((updater: (prev: ChatThread[]) => ChatThread[]) => {
+    setChatThreads((prev) => updater(prev));
+  }, []);
+
+  // User preferences
+  const updatePreferences = useCallback((patch: Partial<UserPreferences>) => {
+    setPreferences((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   // Notes & Knowledge
   const createNote = useCallback(async (input: NoteInput): Promise<Note> => {
@@ -732,6 +701,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     <WorkspaceContext.Provider
       value={{
         ownerId,
+        workspaceLoading,
+        workspaceSyncError,
         tasks,
         createTask,
         updateTask,
@@ -772,6 +743,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         updateGoal,
         toggleGoalMilestone,
         deleteGoal,
+        chatThreads,
+        updateChatThreads,
+        preferences,
+        updatePreferences,
         notes,
         notesLoading,
         notesError,

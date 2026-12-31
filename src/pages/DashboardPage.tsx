@@ -21,7 +21,6 @@ import { ProgressBar } from '@/components/ui/ProgressBar';
 import { useAuth } from '@/context/AuthContext';
 import { useProjects } from '@/context/ProjectsContext';
 import { useWorkspace } from '@/context/WorkspaceContext';
-import { readChatThreads } from '@/lib/assistant';
 import { toISODate } from '@/lib/workspaceData';
 
 const activityIcons = {
@@ -32,10 +31,10 @@ const activityIcons = {
 };
 
 export function DashboardPage() {
-  const { userId, displayName } = useAuth();
+  const { displayName } = useAuth();
   const { projects } = useProjects();
-  const { ownerId, tasks, habits, notes, goals } = useWorkspace();
-  const latestThread = [...readChatThreads(userId || ownerId)].sort((a, b) =>
+  const { tasks, habits, notes, goals, chatThreads } = useWorkspace();
+  const latestThread = [...chatThreads].sort((a, b) =>
     b.updatedAt.localeCompare(a.updatedAt)
   )[0];
   const recentMessages = latestThread?.messages.filter((m) => !m.error).slice(-2) ?? [];

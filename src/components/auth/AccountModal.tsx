@@ -125,7 +125,7 @@ export function AccountModal() {
             {accountEmail}
           </p>
           <Badge tone={isSupabaseConfigured ? 'green' : 'amber'} className="mt-3">
-            {isSupabaseConfigured ? 'Saved to Supabase' : 'Preview session (in-memory)'}
+            {isSupabaseConfigured ? 'Saved to Supabase' : 'Preview session (saved locally)'}
           </Badge>
         </div>
 

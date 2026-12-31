@@ -4,6 +4,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { useAuth } from '@/context/AuthContext';
+import { useWorkspace } from '@/context/WorkspaceContext';
 
 function Toggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
   return (
@@ -61,13 +62,10 @@ export function SettingsPage() {
     updateDisplayName,
   } = useAuth();
 
+  const { preferences, updatePreferences } = useWorkspace();
   const [displayName, setDisplayName] = useState(authName);
   const [profileSaved, setProfileSaved] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
-
-  const [notifications, setNotifications] = useState(true);
-  const [weeklyDigest, setWeeklyDigest] = useState(false);
-  const [aiMemory, setAiMemory] = useState(true);
 
   useEffect(() => {
     setDisplayName(authName);
@@ -202,13 +200,27 @@ export function SettingsPage() {
               icon={Bell}
               title="Daily reminders"
               description="A nudge each morning with today's tasks."
-              control={<Toggle on={notifications} onToggle={() => setNotifications((v) => !v)} />}
+              control={
+                <Toggle
+                  on={preferences.notifications}
+                  onToggle={() =>
+                    updatePreferences({ notifications: !preferences.notifications })
+                  }
+                />
+              }
             />
             <SettingRow
               icon={Globe}
               title="Weekly digest email"
               description="A Sunday summary of your week."
-              control={<Toggle on={weeklyDigest} onToggle={() => setWeeklyDigest((v) => !v)} />}
+              control={
+                <Toggle
+                  on={preferences.weeklyDigest}
+                  onToggle={() =>
+                    updatePreferences({ weeklyDigest: !preferences.weeklyDigest })
+                  }
+                />
+              }
             />
           </Card>
 
@@ -223,7 +235,12 @@ export function SettingsPage() {
               icon={Palette}
               title="Assistant memory"
               description="Let the AI remember preferences across chats. Your data is never shared with anyone else."
-              control={<Toggle on={aiMemory} onToggle={() => setAiMemory((v) => !v)} />}
+              control={
+                <Toggle
+                  on={preferences.aiMemory}
+                  onToggle={() => updatePreferences({ aiMemory: !preferences.aiMemory })}
+                />
+              }
             />
           </Card>
         </div>

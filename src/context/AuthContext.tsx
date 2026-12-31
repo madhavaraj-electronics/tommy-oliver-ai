@@ -93,14 +93,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [displayName, setDisplayName] = useState<string>(
     () => localStorage.getItem(DISPLAY_NAME_KEY) || 'Guest'
   );
-  const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
+  const [loading, setLoading] = useState<boolean>(true);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [accountModalMode, setAccountModalMode] = useState<AccountModalMode>('signin');
 
   const applyUserProfile = useCallback(async (nextUser: User | null) => {
     setUser(nextUser);
     if (!nextUser) {
-      setDisplayName(localStorage.getItem(DISPLAY_NAME_KEY) || 'Guest');
+      setDisplayName('Guest');
       return;
     }
     const resolvedName = await loadProfileName(nextUser);
@@ -239,6 +239,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     await supabase.auth.signOut();
+    localStorage.removeItem(DISPLAY_NAME_KEY);
+    setDisplayName('Guest');
     setUser(null);
   }, []);
 

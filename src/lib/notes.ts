@@ -1,5 +1,4 @@
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
-import { getWorkspaceOwnerId } from '@/lib/workspaceData';
 import type { Note, NoteInput } from '@/types';
 
 export const NOTE_CATEGORIES = [
@@ -43,13 +42,14 @@ interface SupabaseNoteRow {
 }
 
 async function getOwnerSession(): Promise<{ userId: string; mode: 'supabase' | 'local' }> {
-  if (isSupabaseConfigured) {
-    const { data, error } = await supabase.auth.getUser();
-    if (!error && data.user) {
-      return { userId: data.user.id, mode: 'supabase' };
-    }
+  const { data, error } = await supabase.auth.getUser();
+  if (error || !data.user) {
+    throw new Error('Please sign in to access your notes.');
   }
-  return { userId: getWorkspaceOwnerId(), mode: 'local' };
+  return {
+    userId: data.user.id,
+    mode: isSupabaseConfigured ? 'supabase' : 'local',
+  };
 }
 
 function mapRowToNote(row: SupabaseNoteRow): Note {

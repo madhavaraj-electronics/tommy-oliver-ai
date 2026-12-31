@@ -22,27 +22,19 @@ export const DEFAULT_CATEGORIES = [
   'Personal',
 ];
 
-const LOCAL_OWNER_KEY = 'workspace_local_user_id';
 const LOCAL_PROJECTS_PREFIX = 'workspace_projects_';
 const PREBUILT_PROJECT_IDS = new Set(['p1', 'p2', 'p3', 'p4', 'p5']);
 const PROJECTS_CLEANUP_KEY = 'workspace_prebuilt_projects_cleared_v1';
 
-function getOrCreateLocalOwnerId(): string {
-  const existing = localStorage.getItem(LOCAL_OWNER_KEY);
-  if (existing) return existing;
-  const id = `local-${crypto.randomUUID()}`;
-  localStorage.setItem(LOCAL_OWNER_KEY, id);
-  return id;
-}
-
 async function getAuthenticatedUserId(): Promise<{ userId: string; mode: 'supabase' | 'local' }> {
-  if (isSupabaseConfigured) {
-    const { data, error } = await supabase.auth.getUser();
-    if (!error && data.user) {
-      return { userId: data.user.id, mode: 'supabase' };
-    }
+  const { data, error } = await supabase.auth.getUser();
+  if (error || !data.user) {
+    throw new Error('Please sign in to access your projects.');
   }
-  return { userId: getOrCreateLocalOwnerId(), mode: 'local' };
+  return {
+    userId: data.user.id,
+    mode: isSupabaseConfigured ? 'supabase' : 'local',
+  };
 }
 
 interface SupabaseProjectRow {

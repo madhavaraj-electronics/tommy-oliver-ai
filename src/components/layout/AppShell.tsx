@@ -1,8 +1,8 @@
-import { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { ChevronLeft, LogIn, Sparkles, Zap } from 'lucide-react';
 import { navItems } from '@/components/layout/navigation';
 import { useAuth } from '@/context/AuthContext';
+import { useWorkspace } from '@/context/WorkspaceContext';
 import { cn } from '@/lib/utils';
 
 function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
@@ -185,11 +185,15 @@ function MobileBottomNav() {
 }
 
 export function AppShell() {
-  const [collapsed, setCollapsed] = useState(false);
+  const { preferences, updatePreferences } = useWorkspace();
+  const collapsed = preferences.sidebarCollapsed;
 
   return (
     <div className="min-h-screen overflow-x-hidden">
-      <Sidebar collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} />
+      <Sidebar
+        collapsed={collapsed}
+        onToggle={() => updatePreferences({ sidebarCollapsed: !collapsed })}
+      />
       <MobileTopBar />
       <main
         className={cn(

@@ -26,6 +26,10 @@ interface MockAccount {
   salt: string;
 }
 
+const PREVIEW_ACCOUNTS_KEY = 'workspace_preview_accounts_v1';
+const PREVIEW_PROFILES_KEY = 'workspace_preview_profiles_v1';
+const PREVIEW_SESSION_KEY = 'workspace_preview_session_v1';
+
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -52,14 +56,56 @@ async function hashPreviewPassword(password: string, saltHex: string): Promise<s
   return bytesToHex(new Uint8Array(derived));
 }
 
+function readJsonMap<T>(storageKey: string): Map<string, T> {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return new Map();
+    const entries = JSON.parse(raw) as [string, T][];
+    return new Map(Array.isArray(entries) ? entries : []);
+  } catch {
+    return new Map();
+  }
+}
+
+function writeJsonMap<T>(storageKey: string, map: Map<string, T>): void {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(Array.from(map.entries())));
+  } catch {
+    // Ignore storage errors gracefully.
+  }
+}
+
+function readStoredSession(): Session | null {
+  try {
+    const raw = localStorage.getItem(PREVIEW_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Session;
+    return parsed?.user?.id ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSession(session: Session | null): void {
+  try {
+    if (session) {
+      localStorage.setItem(PREVIEW_SESSION_KEY, JSON.stringify(session));
+    } else {
+      localStorage.removeItem(PREVIEW_SESSION_KEY);
+    }
+  } catch {
+    // Ignore storage errors gracefully.
+  }
+}
+
 function createMockSupabase(): SupabaseClient {
   console.warn(
-    '[Workspace] VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY not set — using in-memory preview auth store.'
+    '[Workspace] VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY not set — using persistent local preview auth store (salted PBKDF2 hashes).'
   );
 
-  let currentSession: Session | null = null;
-  const accounts = new Map<string, MockAccount>();
-  const profiles = new Map<string, MockProfile>();
+  let currentSession: Session | null = readStoredSession();
+  const accounts = readJsonMap<MockAccount>(PREVIEW_ACCOUNTS_KEY);
+  const profiles = readJsonMap<MockProfile>(PREVIEW_PROFILES_KEY);
   const listeners = new Set<(event: AuthChangeEvent, session: Session | null) => void>();
 
   const notify = (event: AuthChangeEvent, session: Session | null) => {
@@ -69,15 +115,21 @@ function createMockSupabase(): SupabaseClient {
   const buildSession = (user: User): Session => ({
     access_token: `preview-${crypto.randomUUID()}`,
     refresh_token: `preview-refresh-${crypto.randomUUID()}`,
-    expires_in: 3600,
+    expires_in: 60 * 60 * 24 * 30,
     token_type: 'bearer',
     user,
   });
 
   const mock = {
     auth: {
-      getSession: async () => ({ data: { session: currentSession }, error: null }),
-      getUser: async () => ({ data: { user: currentSession?.user ?? null }, error: null }),
+      getSession: async () => {
+        currentSession = readStoredSession();
+        return { data: { session: currentSession }, error: null };
+      },
+      getUser: async () => {
+        currentSession = readStoredSession();
+        return { data: { user: currentSession?.user ?? null }, error: null };
+      },
       onAuthStateChange: (cb: (event: AuthChangeEvent, session: Session | null) => void) => {
         listeners.add(cb);
         return {
@@ -114,7 +166,7 @@ function createMockSupabase(): SupabaseClient {
           options?.data?.display_name?.trim() || normalizedEmail.split('@')[0] || 'User';
 
         const user = {
-          id: `preview-${crypto.randomUUID()}`,
+          id: `user-${crypto.randomUUID()}`,
           app_metadata: {},
           user_metadata: { display_name: displayName },
           aud: 'authenticated',
@@ -123,6 +175,8 @@ function createMockSupabase(): SupabaseClient {
         } as User;
 
         accounts.set(normalizedEmail, { user, passwordHash, salt });
+        writeJsonMap(PREVIEW_ACCOUNTS_KEY, accounts);
+
         profiles.set(user.id, {
           id: user.id,
           display_name: displayName,
@@ -130,8 +184,10 @@ function createMockSupabase(): SupabaseClient {
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
           created_at: now,
         });
+        writeJsonMap(PREVIEW_PROFILES_KEY, profiles);
 
         currentSession = buildSession(user);
+        writeStoredSession(currentSession);
         notify('SIGNED_IN', currentSession);
         return { data: { user, session: currentSession }, error: null };
       },
@@ -152,24 +208,34 @@ function createMockSupabase(): SupabaseClient {
           };
         }
         currentSession = buildSession(account.user);
+        writeStoredSession(currentSession);
         notify('SIGNED_IN', currentSession);
         return { data: { user: account.user, session: currentSession }, error: null };
       },
       signOut: async () => {
         currentSession = null;
+        writeStoredSession(null);
         notify('SIGNED_OUT', null);
         return { error: null };
       },
       resetPasswordForEmail: async () => ({ data: {}, error: null }),
       updateUser: async (attrs: { data?: { display_name?: string } }) => {
         if (currentSession?.user && attrs.data?.display_name) {
-          currentSession.user = {
+          const updatedUser = {
             ...currentSession.user,
             user_metadata: {
               ...currentSession.user.user_metadata,
               display_name: attrs.data.display_name,
             },
-          };
+          } as User;
+          currentSession = { ...currentSession, user: updatedUser };
+          writeStoredSession(currentSession);
+          const emailKey = updatedUser.email?.trim().toLowerCase();
+          if (emailKey && accounts.has(emailKey)) {
+            const existing = accounts.get(emailKey)!;
+            accounts.set(emailKey, { ...existing, user: updatedUser });
+            writeJsonMap(PREVIEW_ACCOUNTS_KEY, accounts);
+          }
         }
         return { data: { user: currentSession?.user ?? null }, error: null };
       },
@@ -183,8 +249,8 @@ function createMockSupabase(): SupabaseClient {
           }),
         }),
       }),
-      upsert: async (values: Partial<MockProfile> & { id: string }) => {
-        if (table === 'profiles') {
+      upsert: async (values: Partial<MockProfile> & { id?: string }) => {
+        if (table === 'profiles' && values.id) {
           const existing = profiles.get(values.id) ?? {
             id: values.id,
             display_name: null,
@@ -193,6 +259,7 @@ function createMockSupabase(): SupabaseClient {
             created_at: new Date().toISOString(),
           };
           profiles.set(values.id, { ...existing, ...values });
+          writeJsonMap(PREVIEW_PROFILES_KEY, profiles);
         }
         return { data: null, error: null };
       },
@@ -207,6 +274,7 @@ function createMockSupabase(): SupabaseClient {
               created_at: new Date().toISOString(),
             };
             profiles.set(val, { ...existing, ...values });
+            writeJsonMap(PREVIEW_PROFILES_KEY, profiles);
           }
           return { data: null, error: null };
         },
@@ -219,5 +287,12 @@ function createMockSupabase(): SupabaseClient {
 
 export const supabase: SupabaseClient =
   supabaseUrl && supabaseAnonKey
-    ? createClient(supabaseUrl, supabaseAnonKey)
+    ? createClient(supabaseUrl, supabaseAnonKey, {
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
+          detectSessionInUrl: true,
+          storage: typeof window !== 'undefined' ? window.localStorage : undefined,
+        },
+      })
     : createMockSupabase();
