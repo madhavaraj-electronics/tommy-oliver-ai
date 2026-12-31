@@ -99,7 +99,11 @@ function normalizePreference(value: unknown): AIProviderPreference {
 }
 
 function getGeminiModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+  const raw = process.env.GEMINI_MODEL?.trim();
+  if (raw && /^gemini-[a-z0-9.-]{1,50}$/i.test(raw)) {
+    return raw;
+  }
+  return DEFAULT_GEMINI_MODEL;
 }
 
 function getAvailableProviders(): { gemini: boolean; deepseek: boolean } {
